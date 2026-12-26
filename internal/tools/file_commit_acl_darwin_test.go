@@ -63,6 +63,19 @@ func TestOverwriteKeepsAnACLThatDeniesAttributes(t *testing.T) {
 	})
 }
 
+// The permission bits are set after the ACL, which can deny exactly that.
+func TestOverwriteKeepsAnACLThatDeniesPermissionChanges(t *testing.T) {
+	var want string
+	overwriteWithEachTool(t, func(t *testing.T, path string) {
+		addACLEntry(t, path, "everyone deny writesecurity")
+		want = aclOf(t, path)
+	}, func(t *testing.T, path string) {
+		if got := aclOf(t, path); got != want {
+			t.Errorf("ACL = %q, want %q", got, want)
+		}
+	})
+}
+
 func TestOverwriteDoesNotTakeTheMacOSACLOfTheDirectory(t *testing.T) {
 	overwriteWithEachTool(t, func(t *testing.T, path string) {
 		addACLEntry(t, filepath.Dir(path), "user:nobody allow read,file_inherit")
