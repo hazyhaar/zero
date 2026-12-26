@@ -1118,6 +1118,9 @@ func removeStructuredPatchTemp(root *os.Root, name string) error {
 		return nil
 	}
 	removeErr := root.Remove(name)
+	if errors.Is(removeErr, os.ErrPermission) && allowSideFileRemoval(root, name) == nil {
+		removeErr = root.Remove(name)
+	}
 	if os.IsNotExist(removeErr) {
 		removeErr = nil
 	}

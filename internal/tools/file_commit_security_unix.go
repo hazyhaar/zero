@@ -17,10 +17,11 @@ import (
 // fileSecurity is what an overwrite carries from the file it replaces beyond
 // the permission bits: its owner and group, and its extended attributes. On
 // Linux a POSIX ACL and a SELinux label are extended attributes too, so they
-// travel the same way. A macOS ACL is not one and is not carried.
+// travel the same way. A macOS ACL is not one and has its own field.
 type fileSecurity struct {
 	uid, gid   int
 	attributes []extendedAttribute
+	acl        []byte // macOS only, see readFileACL
 	// groupLost is set by applyFileSecurity when the staged file could not be
 	// given the replaced file's group. See carriedPermissions.
 	groupLost bool
@@ -51,6 +52,9 @@ func captureFileSecurity(file *os.File) (*fileSecurity, error) {
 	}
 	security := &fileSecurity{uid: int(stat.Uid), gid: int(stat.Gid)}
 	fd := int(file.Fd())
+	if security.acl, err = readFileACL(fd); err != nil {
+		return nil, err
+	}
 	names, err := listExtendedAttributes(fd)
 	if err != nil {
 		if errors.Is(err, unix.ENOTSUP) { // this file system has none
@@ -77,7 +81,7 @@ func captureFileSecurity(file *os.File) (*fileSecurity, error) {
 }
 
 // applyFileSecurity puts the captured metadata on the staged file. An extended
-// attribute that cannot be set refuses the write. The owner and group are
+// attribute or ACL that cannot be set refuses the write. The owner and group are
 // different: only root can give a file away, and only a member can give it to a
 // group, so refusing would stop people editing files they are allowed to write.
 // There the staged file keeps the writer's, and narrowLostGroup and
@@ -126,7 +130,8 @@ func applyFileSecurity(staged *os.File, security *fileSecurity) error {
 			return fmt.Errorf("carrying extended attribute %s: %w", attribute.name, err)
 		}
 	}
-	return nil
+	// Last, because it can deny the owner what the steps above need.
+	return applyFileACL(fd, security.acl)
 }
 
 // carriedPermissions returns the permission bits to publish with. When the

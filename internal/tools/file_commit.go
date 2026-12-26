@@ -471,9 +471,11 @@ func removeWriteSideFile(root *os.Root, name string) error {
 	}
 	// Windows refuses to delete a read-only file. The staged file only carries
 	// that bit after its published mode was applied; clear it through the root
-	// and retry. The name belongs to a random side file this commit created.
+	// and retry. A carried macOS ACL can deny the removal as well. The name
+	// belongs to a random side file this commit created.
 	if errors.Is(err, os.ErrPermission) {
 		if chmodErr := root.Chmod(name, 0o600); chmodErr == nil {
+			_ = allowSideFileRemoval(root, name)
 			err = fileWriteRemove(root, name)
 			if err == nil || errors.Is(err, os.ErrNotExist) {
 				return nil
