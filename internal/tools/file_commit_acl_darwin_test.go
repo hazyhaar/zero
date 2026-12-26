@@ -5,11 +5,14 @@ package tools
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func addACLEntry(t *testing.T, path, entry string) {
@@ -73,6 +76,9 @@ func TestOverwriteKeepsAnACLThatDeniesPermissionChanges(t *testing.T) {
 		if got := aclOf(t, path); got != want {
 			t.Errorf("ACL = %q, want %q", got, want)
 		}
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o640 {
+			t.Errorf("mode = %v, %v, want 0640", info.Mode(), err)
+		}
 	})
 }
 
@@ -102,6 +108,13 @@ func TestOverwriteKeepsAttributesThatTheDirectoryDenies(t *testing.T) {
 	overwriteWithEachTool(t, func(t *testing.T, path string) {
 		setExtendedAttribute(t, path, "user.zero.note", []byte("kept"))
 		addACLEntry(t, filepath.Dir(path), "everyone deny writeextattr,file_inherit,only_inherit")
+		probe := filepath.Join(filepath.Dir(path), "probe")
+		if err := os.WriteFile(probe, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Setxattr(probe, "user.zero.note", nil, 0); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("a new file should refuse the attribute: %v", err)
+		}
 	}, func(t *testing.T, path string) {
 		if value, ok := extendedAttributeOf(t, path, "user.zero.note"); !ok || value != "kept" {
 			t.Errorf("user.zero.note = %q, present %t", value, ok)
@@ -123,11 +136,24 @@ func TestOverwriteOfAFileThatDeniesDeletionLeavesNothingBehind(t *testing.T) {
 	addACLEntry(t, path, "everyone deny delete")
 	t.Cleanup(func() { _ = exec.Command("/bin/chmod", "-N", path).Run() })
 	want := aclOf(t, path)
+	refused := 0
+	remove := fileWriteRemove
+	fileWriteRemove = func(root *os.Root, name string) error {
+		err := remove(root, name)
+		if errors.Is(err, os.ErrPermission) {
+			refused++
+		}
+		return err
+	}
+	t.Cleanup(func() { fileWriteRemove = remove })
 	result := NewScopedWriteFileTool(dir, nil).Run(context.Background(), map[string]any{
 		"path": "a.txt", "content": "new\n", "overwrite": true,
 	})
 	if result.Status == StatusOK {
 		t.Fatalf("the overwrite went through: %s", result.Output)
+	}
+	if refused == 0 {
+		t.Errorf("no staged file had the ACL, the write stopped earlier: %s", result.Output)
 	}
 	if content, err := os.ReadFile(path); err != nil || string(content) != "old\n" {
 		t.Errorf("content = %q, %v", content, err)
@@ -147,28 +173,34 @@ func TestSideFileWithAnACLThatDeniesDeletionIsRemoved(t *testing.T) {
 		"write_file and edit_file": removeWriteSideFile,
 		"apply_patch":              removeStructuredPatchTemp,
 	} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, "staged")
-			if err := os.WriteFile(path, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			addACLEntry(t, path, "everyone deny write,delete")
-			if err := os.Remove(path); err == nil {
-				t.Fatal("the ACL should deny a plain removal")
-			}
-			root, err := os.OpenRoot(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer root.Close()
-			if err := remove(root, "staged"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := os.Lstat(path); !os.IsNotExist(err) {
-				t.Fatalf("the side file is still there: %v", err)
-			}
-		})
+		for denied, flag := range map[string]int{"write": os.O_WRONLY, "read": os.O_RDONLY} {
+			t.Run(name+" without "+denied, func(t *testing.T) {
+				dir := t.TempDir()
+				path := filepath.Join(dir, "staged")
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				addACLEntry(t, path, "everyone deny delete,"+denied)
+				if err := os.Remove(path); err == nil {
+					t.Fatal("the ACL should deny a plain removal")
+				}
+				if file, err := os.OpenFile(path, flag, 0); err == nil {
+					_ = file.Close()
+					t.Fatalf("the ACL should deny opening the file to %s", denied)
+				}
+				root, err := os.OpenRoot(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.Close()
+				if err := remove(root, "staged"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatalf("the side file is still there: %v", err)
+				}
+			})
+		}
 	}
 }
 
