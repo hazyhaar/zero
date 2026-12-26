@@ -993,11 +993,16 @@ func writeStructuredPatchFile(root *os.Root, target structuredPatchTarget, conte
 		}
 	}
 	if createOnly {
-		return structuredPatchPublishNoReplace(root, tempName, target.relative, mode, security, attributes)
+		published, err := structuredPatchPublishNoReplace(root, tempName, target.relative, mode, security, attributes)
+		if published {
+			_ = fileWriteSyncDirectory(root, parent)
+		}
+		return published, err
 	}
 	if err := root.Rename(tempName, target.relative); err != nil {
 		return false, fmt.Errorf("writing %s: %w", target.relative, err)
 	}
+	_ = fileWriteSyncDirectory(root, parent)
 	return true, nil
 }
 
@@ -1089,6 +1094,9 @@ func copyStructuredPatchNoReplaceWith(
 	}
 	sourceClosed = true
 	if err := targetFile.Chmod(carriedPermissions(mode.Perm(), security)); err != nil {
+		return cleanupTarget(err)
+	}
+	if err := fileWriteSync(targetFile); err != nil {
 		return cleanupTarget(err)
 	}
 	if err := targetFile.Close(); err != nil {
