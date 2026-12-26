@@ -3,16 +3,18 @@
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)/internal/tools"
 survived=0
+output="$(mktemp)"
+trap 'rm -f "$output"' EXIT
 try() { # name, file, old text, new text
   OLD="$3" NEW="$4" perl -0pi -e '$n = s/\Q$ENV{OLD}\E/$ENV{NEW}/; END { exit($n == 1 ? 0 : 3) }' "$2" || { echo "NOT APPLIED $1"; survived=1; return; }
   if [ "${VET_ONLY:-}" ]; then
     GOOS=darwin go vet . && echo "compiles: $1"
-  elif go test -count=1 -run 'ACL|Attributes|Overwrite' . >"/tmp/out.txt" 2>&1; then
+  elif go test -count=1 -run 'ACL|Attributes|Overwrite' . >"$output" 2>&1; then
     echo "SURVIVED $1"; survived=1
-  elif grep -q '^--- FAIL' /tmp/out.txt; then
-    echo "detected $1: $(grep -o '^--- FAIL: [A-Za-z]*' /tmp/out.txt | sort -u | tr '\n' ' ')"
+  elif grep -q '^--- FAIL' "$output"; then
+    echo "detected $1: $(grep -o '^--- FAIL: [A-Za-z]*' "$output" | sort -u | tr '\n' ' ')"
   else
-    echo "NO TEST RESULT $1"; tail -5 /tmp/out.txt; survived=1
+    echo "NO TEST RESULT $1"; tail -5 "$output"; survived=1
   fi
   git checkout -q -- "$2"
 }
